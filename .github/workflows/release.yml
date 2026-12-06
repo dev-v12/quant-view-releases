@@ -1,0 +1,228 @@
+# Builds QuantView from its private Bitbucket repository and publishes it here, where
+# V12 Launcher (and QuantView's own update check) find it.
+#
+# Start a release from the Actions tab ("Run workflow"), or:
+#
+#   gh workflow run release.yml -R dev-v12/quant-view-releases -f version=0.2.0
+#
+# It builds the Bitbucket tag v<version>, or the branch, tag or commit given in `ref`.
+# The version in that code's Cargo.toml must equal <version>.
+#
+# This repository is public, so the code is never stored in it: not in files, artifacts
+# or caches. Build messages are printed in short form, without lines of code.
+#
+# Secrets:
+#   BITBUCKET_REPO       the code's address: git@bitbucket.org:<workspace>/<repo>.git
+#   BITBUCKET_SSH_KEY    private half of the read-only access key on that repository
+#   UPDATE_SIGNING_KEY   the launcher's signing key (the same for every app)
+
+name: Release
+
+run-name: QuantView ${{ inputs.version || github.event.client_payload.version }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, e.g. 0.2.0 (must match Cargo.toml)"
+        required: true
+      ref:
+        description: "Bitbucket branch, tag or commit to build (empty: the tag v<version>)"
+        required: false
+        default: ""
+      notes:
+        description: "Release notes (optional)"
+        required: false
+        default: ""
+      publish:
+        description: "Publish the release (untick for a test build)"
+        type: boolean
+        default: true
+  # For starting a release from a Bitbucket pipeline:
+  # POST /repos/dev-v12/quant-view-releases/dispatches
+  #   {"event_type": "release", "client_payload": {"version": "0.2.0"}}
+  repository_dispatch:
+    types: [release]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  APP_ID: quant-view
+  LAUNCHER_REPO: dev-v12/v12-launcher
+  VERSION: ${{ inputs.version || github.event.client_payload.version }}
+  SOURCE_REF: ${{ inputs.ref || github.event.client_payload.ref }}
+  NOTES: ${{ inputs.notes || github.event.client_payload.notes }}
+  CARGO_TERM_COLOR: always
+  # Warnings would print lines of code into the public log.
+  RUSTFLAGS: --cap-lints=allow
+
+jobs:
+  build:
+    name: build (${{ matrix.platform }})
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: macos-latest
+            platform: macos-aarch64
+            ext: tar.gz
+            dist: QuantView.app
+            name: QuantView.app
+            exec: QuantView.app/Contents/MacOS/quantview
+          - os: windows-latest
+            platform: windows-x86_64
+            ext: zip
+            dist: quantview-{version}-windows-x86_64
+            name: quantview
+            exec: quantview/quantview.exe
+          - os: ubuntu-22.04
+            platform: linux-x86_64
+            ext: tar.gz
+            dist: quantview-{version}-linux-x86_64
+            name: quantview
+            exec: quantview/quantview
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check the inputs
+        run: |
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::The version must look like 1.2.0"; exit 1
+          fi
+          REF="${SOURCE_REF:-v$VERSION}"
+          if [[ ! "$REF" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+            echo "::error::The ref may only hold letters, digits and . _ / -"; exit 1
+          fi
+          echo "REF=$REF" >> "$GITHUB_ENV"
+
+      - name: Fetch the code from Bitbucket
+        env:
+          BITBUCKET_REPO: ${{ secrets.BITBUCKET_REPO }}
+          BITBUCKET_SSH_KEY: ${{ secrets.BITBUCKET_SSH_KEY }}
+        run: |
+          # $HOME, not $RUNNER_TEMP: on Windows only $HOME is a path Git's ssh reads as is.
+          mkdir -p "$HOME/.bitbucket"
+          KEY="$HOME/.bitbucket/key"
+          HOSTS="$HOME/.bitbucket/known_hosts"
+          printf '%s\n' "$BITBUCKET_SSH_KEY" > "$KEY"
+          chmod 600 "$KEY"
+          # Bitbucket's published host key, so nothing else can pose as bitbucket.org.
+          echo "bitbucket.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIazEu89wgQZ4bqs3d63QSMzYVa0MuJ2e2gKTKqu+UUO" > "$HOSTS"
+          export GIT_SSH_COMMAND="ssh -i '$KEY' -o IdentitiesOnly=yes -o UserKnownHostsFile='$HOSTS' -o StrictHostKeyChecking=yes"
+          git init -q src
+          git -C src remote add origin "$BITBUCKET_REPO"
+          if ! git -C src fetch -q --depth 1 origin "$REF"; then
+            rm -f "$KEY"
+            echo "::error::Couldn't fetch $REF from Bitbucket. Does it exist, and is the access key added to the repository?"
+            exit 1
+          fi
+          rm -f "$KEY"
+          git -C src checkout -q FETCH_HEAD
+          echo "Building commit $(git -C src rev-parse --short=10 HEAD)"
+
+      - name: Check the version in Cargo.toml
+        working-directory: src
+        run: |
+          CARGO_VERSION=$(grep -m1 '^version = ' Cargo.toml | cut -d '"' -f2)
+          if [ "$CARGO_VERSION" != "$VERSION" ]; then
+            echo "::error::Cargo.toml at $REF says $CARGO_VERSION, not $VERSION. Change one so they match."
+            exit 1
+          fi
+
+      - name: Linux windowing libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev
+
+      - name: Install the pinned Rust toolchain
+        working-directory: src
+        run: rustup toolchain install || rustup show
+
+      - name: Build
+        working-directory: src
+        run: |
+          cargo build --release --locked -p quantview --message-format short
+          cargo build --locked -p xtask --message-format short
+
+      - name: Package
+        working-directory: src
+        run: cargo xtask bundle
+
+      - name: Install the release tool
+        run: cargo install --locked --git "https://github.com/$LAUNCHER_REPO" launcher-release
+
+      - name: Pack for the launcher
+        env:
+          DIST: ${{ matrix.dist }}
+          NAME: ${{ matrix.name }}
+          EXEC: ${{ matrix.exec }}
+          PLATFORM: ${{ matrix.platform }}
+          EXT: ${{ matrix.ext }}
+        run: |
+          mkdir -p out
+          launcher-release pack "src/target/bundle/${DIST//\{version\}/$VERSION}" \
+            "out/$APP_ID-$VERSION-$PLATFORM.$EXT" --name "$NAME"
+          echo "$EXEC" > "out/$PLATFORM.exec"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: build-${{ matrix.platform }}
+          path: out/*
+          retention-days: 3
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.event_name == 'repository_dispatch' || inputs.publish
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+
+      - name: Check this version isn't released yet
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "::error::v$VERSION is already released. Raise the version to publish again."
+            exit 1
+          fi
+
+      - name: Install the release tool
+        run: cargo install --locked --git "https://github.com/$LAUNCHER_REPO" launcher-release
+
+      - name: Write and sign latest.json
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          ARGS=()
+          for EXEC_FILE in out/*.exec; do
+            PLATFORM=$(basename "$EXEC_FILE" .exec)
+            ARCHIVE=$(ls out/"$APP_ID-$VERSION-$PLATFORM".tar.gz out/"$APP_ID-$VERSION-$PLATFORM".zip 2>/dev/null | head -1)
+            ARGS+=(--build "$PLATFORM" "$ARCHIVE" "$(cat "$EXEC_FILE")")
+          done
+          launcher-release manifest --app "$APP_ID" --version "$VERSION" \
+            --base-url "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/" \
+            --notes "${NOTES:-QuantView $VERSION}" \
+            --date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${ARGS[@]}" --out out
+
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # A draft first, so `latest/download/latest.json` never points at a half-uploaded release.
+          shopt -s nullglob
+          gh release create "v$VERSION" out/*.tar.gz out/*.zip out/latest.json out/latest.json.sig \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "QuantView $VERSION" \
+            --notes "${NOTES:-QuantView $VERSION}" --draft
+          gh release edit "v$VERSION" --repo "$GITHUB_REPOSITORY" --draft=false --latest
