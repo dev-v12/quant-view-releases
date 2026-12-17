@@ -25,6 +25,6 @@ build a branch instead of a tag, give `ref`, e.g. `-f ref=phase-2`.
 
 | Secret | What it is |
 |---|---|
-| `BITBUCKET_REPO` | Where the code is: `git@bitbucket.org:<workspace>/<repo>.git` |
+| `BITBUCKET_REPO` | Where the code is: `git@ssh.bitbucket.org:<workspace>/<repo>.git` |
 | `BITBUCKET_SSH_KEY` | Private half of the read-only access key on the QuantView repository in Bitbucket |
 | `UPDATE_SIGNING_KEY` | The launcher's signing key, the same for every app |

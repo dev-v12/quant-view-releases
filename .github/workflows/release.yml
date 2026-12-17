@@ -12,7 +12,7 @@
 # or caches. Build messages are printed in short form, without lines of code.
 #
 # Secrets:
-#   BITBUCKET_REPO       the code's address: git@bitbucket.org:<workspace>/<repo>.git
+#   BITBUCKET_REPO       the code's address: git@ssh.bitbucket.org:<workspace>/<repo>.git
 #   BITBUCKET_SSH_KEY    private half of the read-only access key on that repository
 #   UPDATE_SIGNING_KEY   the launcher's signing key (the same for every app)
 
@@ -113,11 +113,13 @@ jobs:
           HOSTS="$HOME/.bitbucket/known_hosts"
           printf '%s\n' "$BITBUCKET_SSH_KEY" > "$KEY"
           chmod 600 "$KEY"
-          # Bitbucket's published host key, so nothing else can pose as bitbucket.org.
-          echo "bitbucket.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIazEu89wgQZ4bqs3d63QSMzYVa0MuJ2e2gKTKqu+UUO" > "$HOSTS"
+          # Bitbucket's published host key (https://bitbucket.org/site/ssh), so nothing else can
+          # pose as Bitbucket. Its SSH host is ssh.bitbucket.org: bitbucket.org no longer takes SSH.
+          echo "ssh.bitbucket.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIazEu89wgQZ4bqs3d63QSMzYVa0MuJ2e2gKTKqu+UUO" > "$HOSTS"
           export GIT_SSH_COMMAND="ssh -i '$KEY' -o IdentitiesOnly=yes -o UserKnownHostsFile='$HOSTS' -o StrictHostKeyChecking=yes"
           git init -q src
-          git -C src remote add origin "$BITBUCKET_REPO"
+          # An address copied from before the move still works.
+          git -C src remote add origin "${BITBUCKET_REPO/#git@bitbucket.org:/git@ssh.bitbucket.org:}"
           if ! git -C src fetch -q --depth 1 origin "$REF"; then
             rm -f "$KEY"
             echo "::error::Couldn't fetch $REF from Bitbucket. Does it exist, and is the access key added to the repository?"
