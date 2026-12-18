@@ -1,6 +1,6 @@
 # QuantView releases
 
-Builds of QuantView for macOS (Apple Silicon), Windows and Linux. Install and update them
+Builds of QuantView for macOS (Apple Silicon) and Windows. Install and update them
 with V12 Launcher ([dev-v12/v12-launcher](https://github.com/dev-v12/v12-launcher)).
 
 QuantView's code is kept elsewhere. This repository holds only the workflow that builds it

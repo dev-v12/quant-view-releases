@@ -68,8 +68,11 @@ jobs:
       fail-fast: true
       matrix:
         include:
-          - os: macos-latest
+          # An Intel Mac that builds for Apple Silicon: since Dec 2026 GitHub rarely hands this
+          # account an Apple Silicon runner (macos-latest jobs were cancelled, never started).
+          - os: macos-26-intel
             platform: macos-aarch64
+            target: aarch64-apple-darwin
             ext: tar.gz
             dist: QuantView.app
             name: QuantView.app
@@ -80,12 +83,6 @@ jobs:
             dist: quantview-{version}-windows-x86_64
             name: quantview
             exec: quantview/quantview.exe
-          - os: ubuntu-22.04
-            platform: linux-x86_64
-            ext: tar.gz
-            dist: quantview-{version}-linux-x86_64
-            name: quantview
-            exec: quantview/quantview
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -138,25 +135,39 @@ jobs:
             exit 1
           fi
 
-      - name: Linux windowing libraries
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev
-
       - name: Install the pinned Rust toolchain
         working-directory: src
         run: rustup toolchain install || rustup show
 
       - name: Build
         working-directory: src
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
           cargo build --release --locked -p quantview --message-format short
           cargo build --locked -p xtask --message-format short
+          if [ -n "$TARGET" ]; then
+            rustup target add "$TARGET"
+            cargo build --release --locked -p quantview --target "$TARGET" --message-format short
+          fi
 
       - name: Package
         working-directory: src
-        run: cargo xtask bundle
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          cargo xtask bundle
+          if [ -n "$TARGET" ]; then
+            # The bundle holds this runner's own (Intel) program: put the Apple Silicon one in
+            # its place and sign the app again, ad hoc as the bundle step does.
+            APP=target/bundle/QuantView.app
+            cp "target/$TARGET/release/quantview" "$APP/Contents/MacOS/quantview"
+            codesign --force --deep --sign - "$APP"
+            codesign --verify --deep --strict "$APP"
+            ARCHS=$(lipo -archs "$APP/Contents/MacOS/quantview")
+            echo "QuantView.app is built for: $ARCHS"
+            if [ "$ARCHS" != arm64 ]; then echo "::error::expected arm64, got $ARCHS"; exit 1; fi
+          fi
 
       - name: Install the release tool
         run: cargo install --locked --git "https://github.com/$LAUNCHER_REPO" launcher-release
